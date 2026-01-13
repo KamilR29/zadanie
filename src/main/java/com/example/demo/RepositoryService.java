@@ -3,6 +3,9 @@ package com.example.demo;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 @Service
 class RepositoryService {
@@ -16,17 +19,27 @@ class RepositoryService {
     List<RepositoryResponse> listUserRepositories(String username) {
         List<GithubRepo> repos = githubClient.getUserRepos(username);
 
-        return repos.stream()
-            .filter(repo -> !repo.fork())
-            .map(repo -> {
-                String ownerLogin = repo.owner().login();
-
-                List<BranchResponse> branches = githubClient.getBranches(ownerLogin, repo.name()).stream()
-                    .map(branch -> new BranchResponse(branch.name(), branch.commit().sha()))
-                    .toList();
-
-                return new RepositoryResponse(repo.name(), ownerLogin, branches);
-            })
+        List<GithubRepo> nonForkRepos = repos.stream()
+            .filter(r -> !r.fork())
             .toList();
+
+        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+
+            List<CompletableFuture<RepositoryResponse>> futures = nonForkRepos.stream()
+                .map(repo -> CompletableFuture.supplyAsync(() -> {
+                    String ownerLogin = repo.owner().login();
+
+                    List<BranchResponse> branches = githubClient.getBranches(ownerLogin, repo.name()).stream()
+                        .map(b -> new BranchResponse(b.name(), b.commit().sha()))
+                        .toList();
+
+                    return new RepositoryResponse(repo.name(), ownerLogin, branches);
+                }, executor))
+                .toList();
+
+            return futures.stream()
+                .map(CompletableFuture::join)
+                .toList();
+        }
     }
 }
